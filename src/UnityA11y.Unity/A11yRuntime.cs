@@ -29,7 +29,10 @@ namespace UnityA11y.Unity
         : MonoBehaviour, IDisposable
 #endif
     {
-        /// <summary>Reserved node ids. Sources must not use these.</summary>
+        /// <summary>
+        /// Reserved node ids. Sources must not use these, nor the last few before ulong.MaxValue,
+        /// where the other announcers are.
+        /// </summary>
         public const ulong RootId = 1;
         public const ulong AnnouncerId = 2;
 
@@ -38,13 +41,13 @@ namespace UnityA11y.Unity
         private readonly List<IUiSource> _sources = new List<IUiSource>();
         private readonly AccessSnapshot _snapshot = new AccessSnapshot();
         private readonly AccessNode _refreshScratch = new AccessNode();
-        private AccessNode _announcer;
+        private readonly AccessNode[] _announcers = new AccessNode[4];
         private AccessKitBridge _bridge;
         private IFocusOwner _nav;
         private IUiSource _active;
         private int _lastRingIndex;
         private float _nextPollAt;
-        private int _announceCounter;
+        private int _nextAnnouncer;
 
         /// <summary>Safety-net rebuild for sources whose IsDirty is imperfect.</summary>
         public float PollInterval = 0.5f;
@@ -203,7 +206,8 @@ namespace UnityA11y.Unity
         public void Announce(string message, bool assertive = false)
         {
             if (string.IsNullOrEmpty(message)) return;
-            if (!EnsureAnnouncer())
+            int slot = _nextAnnouncer;
+            if (!EnsureAnnouncer(slot))
             {
                 // No tree yet, so there is no root to parent the announcer to.
                 // Adding it anyway would orphan the node, and an orphaned node in
@@ -212,34 +216,34 @@ namespace UnityA11y.Unity
                 return;
             }
 
-            // Two identical consecutive messages produce the same content hash and
-            // so would not be re-announced at all. Alternating a trailing space
-            // forces a change. A trailing space is never spoken, unlike the
+            // The screen reader fetches the text a moment after the event. Each message gets a
+            // node of its own, in turn, or the second of two quick ones would be read twice and
+            // the first not at all.
+            _nextAnnouncer = (slot + 1) % _announcers.Length;
+            var node = _announcers[slot];
+
+            // The same message as last time in this node is no change, so it would not be
+            // announced. A trailing space makes it one. It is never spoken, unlike the
             // zero-width space you might reach for first, which some symbol levels
             // do read out.
-            _announceCounter++;
-            string payload = (_announceCounter & 1) == 0 ? message : message + " ";
-
-            _announcer.Value = payload;
-            _announcer.Live = assertive ? LiveSetting.Assertive : LiveSetting.Polite;
+            node.Value = node.Value == message ? message + " " : message;
+            node.Live = assertive ? LiveSetting.Assertive : LiveSetting.Polite;
             _bridge.Push(_snapshot);
         }
 
-        private bool EnsureAnnouncer()
+        /// <summary>Puts this announcer in the tree, with the text it had if it was there before.</summary>
+        private bool EnsureAnnouncer(int slot)
         {
-            if (_announcer != null && _snapshot.Contains(AnnouncerId)) return true;
+            ulong id = slot == 0 ? AnnouncerId : ulong.MaxValue - (ulong)slot;
+            if (_announcers[slot] != null && _snapshot.Contains(id)) return true;
 
             var root = _snapshot.RootId != 0 ? _snapshot.Find(_snapshot.RootId) : null;
             if (root == null) return false;
 
-            _announcer = new AccessNode(AnnouncerId, AccessRole.Label)
-            {
-                Focusable = false,
-                Live = LiveSetting.Polite,
-            };
-            _snapshot.Add(_announcer);
-            if (!root.Children.Contains(AnnouncerId))
-                root.Children.Add(AnnouncerId);
+            if (_announcers[slot] == null)
+                _announcers[slot] = new AccessNode(id, AccessRole.Label) { Focusable = false };
+            _snapshot.Add(_announcers[slot]);
+            if (!root.Children.Contains(id)) root.Children.Add(id);
             return true;
         }
 
@@ -486,12 +490,9 @@ namespace UnityA11y.Unity
                 return;
             }
 
-            // The source cleared the snapshot, so the announcer has to be re-added.
-            if (_announcer != null)
-            {
-                _announcer = null;
-                EnsureAnnouncer();
-            }
+            // The source cleared the snapshot, so the announcers have to be re-added.
+            for (int i = 0; i < _announcers.Length; i++)
+                if (_announcers[i] != null) EnsureAnnouncer(i);
 
             _nav.Reconcile(_active.FocusRing, _lastRingIndex);
             if (_nav.CurrentId != 0 && _snapshot.Contains(_nav.CurrentId))
