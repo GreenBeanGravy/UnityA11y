@@ -284,9 +284,8 @@ namespace UnityA11y.AccessKitInterop
         private static readonly byte[] Nothing = new byte[1];
 
         /// <summary>
-        /// The text of a TextRun, empty or not. AccessKit unwraps this value whenever it walks
-        /// the text, so a run without one takes the process down. Other roles must not get an
-        /// empty value: it would give them a value pattern they do not want.
+        /// Text of a TextRun, also when empty. AccessKit unwraps this value, so a run without one
+        /// crashes the game. Only for TextRun: an empty value gives other roles a value pattern.
         /// </summary>
         internal static void SetRunText(IntPtr node, string s)
         {

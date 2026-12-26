@@ -4,12 +4,12 @@ using UnityEngine.UI;
 
 namespace UnityA11y.Unity
 {
-    /// <summary>What an edit box shows, whichever of Unity's two kinds it is.</summary>
+    /// <summary>What an edit box shows. Same for both Unity kinds.</summary>
     internal struct TextBoxState
     {
-        /// <summary>What is on screen. A password is its mask characters, never the real text.</summary>
+        /// <summary>What is on screen. A password gives its mask characters, never the real text.</summary>
         public string Text;
-        /// <summary>Where a selection started. The same as Caret when nothing is selected.</summary>
+        /// <summary>Start of the selection. Same as Caret when nothing is selected.</summary>
         public int Anchor;
         public int Caret;
         public bool Password;
@@ -19,7 +19,7 @@ namespace UnityA11y.Unity
         public bool Same(TextBoxState other) =>
             Text == other.Text && Anchor == other.Anchor && Caret == other.Caret;
 
-        /// <summary>Hides a password, and keeps the caret inside the text.</summary>
+        /// <summary>Hides a password. Keeps the caret inside the text.</summary>
         internal void Finish(char mask)
         {
             if (Text == null) Text = "";
@@ -29,7 +29,7 @@ namespace UnityA11y.Unity
         }
     }
 
-    /// <summary>InputField and TMP_InputField, read and written the same way.</summary>
+    /// <summary>Reads and writes InputField and TMP_InputField the same way.</summary>
     internal static class TextBoxes
     {
         public static bool TryRead(Selectable sel, out TextBoxState box)

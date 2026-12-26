@@ -144,13 +144,13 @@ namespace UnityA11y.Core
         public int? Level;
 
         /// <summary>
-        /// 1-based place of a cell in a grid. The Windows adapter has no grid pattern to put it
-        /// in, so it is read at the end of the description, worded by <see cref="CellFormat"/>.
+        /// 1-based place of a cell in a grid. The Windows adapter has no grid pattern, so it is
+        /// read at the end of the description. <see cref="CellFormat"/> has the words.
         /// </summary>
         public int? RowIndex;
         public int? ColumnIndex;
 
-        /// <summary>How a cell's place reads. Translate it, or set it to null to leave it out.</summary>
+        /// <summary>Words for a cell's place. Translate it here. Null leaves it out.</summary>
         public static string CellFormat = "row {0}, column {1}";
 
         // ---- Text ---------------------------------------------------------------
@@ -300,8 +300,8 @@ namespace UnityA11y.Core
         }
 
         /// <summary>
-        /// Both halves, one after the other. The lines of an edit box often differ only in the
-        /// high half, and a caret that moved to another line has to be sent.
+        /// Uses both halves. Lines of an edit box often differ only in the high half, and a caret
+        /// that moved to another line must be sent.
         /// </summary>
         private static int HashId(int h, ulong id)
         {

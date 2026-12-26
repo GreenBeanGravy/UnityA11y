@@ -292,9 +292,9 @@ namespace UnityA11y.AccessKitInterop
         private static ulong _lostCaret;
 
         /// <summary>
-        /// AccessKit looks the caret's node up and unwraps the answer, so a caret in text that is
-        /// not in the tree, or that belongs to another control, takes the process down. Such a
-        /// caret is left out: the field still reads, only without a position in it.
+        /// AccessKit unwraps the caret's node. A caret in text that is not in the tree, or is part
+        /// of another control, crashes the game. So leave that caret out. The field still reads,
+        /// without a position.
         /// </summary>
         private static bool CaretIsInside(AccessNode n, AccessSnapshot snap)
         {

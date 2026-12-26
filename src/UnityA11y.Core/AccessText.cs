@@ -4,15 +4,14 @@ using System.Text;
 namespace UnityA11y.Core
 {
     /// <summary>
-    /// Turns the text of an edit box into what a TextRun needs: one run per line, each with its
-    /// line break, and the caret as a line and a character in it. A screen reader then reads by
-    /// letter, word and line on its own.
+    /// Cuts the text of an edit box into one TextRun per line, and finds the caret's line and
+    /// character. The screen reader then reads letters, words and lines by itself.
     /// </summary>
     public static class AccessText
     {
         /// <summary>
-        /// The lines of a text, each with its line break. There is always one, if only an empty
-        /// one, because AccessKit needs a run to put the caret in.
+        /// Lines of a text, each with its line break. At least one, maybe empty: AccessKit needs
+        /// a run to put the caret in.
         /// </summary>
         public static void Lines(string text, List<string> into)
         {
@@ -28,7 +27,7 @@ namespace UnityA11y.Core
             into.Add(text.Substring(from));
         }
 
-        /// <summary>How many lines <see cref="Lines"/> gives, without making them.</summary>
+        /// <summary>Counts the lines <see cref="Lines"/> would give.</summary>
         public static int CountLines(string text)
         {
             int count = 1;
@@ -37,7 +36,7 @@ namespace UnityA11y.Core
             return count;
         }
 
-        /// <summary>Makes the node a TextRun with this line in it.</summary>
+        /// <summary>Turns the node into a TextRun with this line.</summary>
         public static void FillRun(AccessNode node, ulong id, string line)
         {
             node.Reset(id, AccessRole.TextRun);
@@ -49,7 +48,7 @@ namespace UnityA11y.Core
             var words = new List<byte>();
             for (int i = 0; i < line.Length; i++)
             {
-                // A word start is a byte in AccessKit, so words past character 255 stay unlisted.
+                // AccessKit keeps a word start in one byte. Words past character 255 are left out.
                 bool starts = !char.IsWhiteSpace(line[i]) && (i == 0 || char.IsWhiteSpace(line[i - 1]));
                 if (starts && lengths.Count <= byte.MaxValue) words.Add((byte)lengths.Count);
                 int size = IsPair(line, i) ? 2 : 1;
@@ -60,7 +59,7 @@ namespace UnityA11y.Core
             node.WordStarts = words.ToArray();
         }
 
-        /// <summary>Where a place in the whole text is: which line, and which character of it.</summary>
+        /// <summary>Finds the line and character for a place in the whole text.</summary>
         public static void Locate(List<string> lines, int at, out int line, out int character)
         {
             line = 0;
@@ -70,7 +69,7 @@ namespace UnityA11y.Core
             for (int i = 0; i < at && i < text.Length; i += IsPair(text, i) ? 2 : 1) character++;
         }
 
-        /// <summary>An emoji is two places in the string but one character to a reader.</summary>
+        /// <summary>An emoji is two chars in the string, one to a reader.</summary>
         private static bool IsPair(string text, int at) =>
             char.IsHighSurrogate(text[at]) && at + 1 < text.Length && char.IsLowSurrogate(text[at + 1]);
     }

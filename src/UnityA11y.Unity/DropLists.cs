@@ -4,18 +4,18 @@ using UnityEngine.UI;
 
 namespace UnityA11y.Unity
 {
-    /// <summary>What a dropdown puts on screen while its list is open.</summary>
+    /// <summary>What a dropdown shows while its list is open.</summary>
     internal struct DropListState
     {
-        /// <summary>The object with the options in it. It fades out for a moment after closing.</summary>
+        /// <summary>Holds the options. Fades out for a moment after closing.</summary>
         public GameObject List;
-        /// <summary>The invisible button behind the list that closes it on a click beside it.</summary>
+        /// <summary>Invisible button behind the list. A click beside the list closes it.</summary>
         public GameObject Blocker;
         public bool Open;
 
         /// <summary>
-        /// Closing takes the blocker away at once and selects the dropdown again. A game can make
-        /// its lists without a blocker, so a missing one alone says nothing.
+        /// Closing removes the blocker at once and selects the dropdown again. A game can have
+        /// lists with no blocker, so a missing one alone proves nothing.
         /// </summary>
         internal void Finish(Selectable dropdown)
         {
@@ -25,7 +25,7 @@ namespace UnityA11y.Unity
         }
     }
 
-    /// <summary>Dropdown and TMP_Dropdown, and the list of options each one opens.</summary>
+    /// <summary>Dropdown and TMP_Dropdown, and the list each one opens.</summary>
     internal static class DropLists
     {
 #if !IL2CPP
@@ -73,7 +73,7 @@ namespace UnityA11y.Unity
             return true;
         }
 
-        /// <summary>One of the options in an open list. Unity marks each with a component of its own.</summary>
+        /// <summary>One option in an open list. Unity puts a component on each.</summary>
         public static bool IsOption(Selectable sel)
         {
 #if IL2CPP

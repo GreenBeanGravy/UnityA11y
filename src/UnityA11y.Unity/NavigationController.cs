@@ -238,10 +238,9 @@ namespace UnityA11y.Unity
 
         /// <summary>
         /// Keeps the cursor valid across tree rebuilds. If the focused node
-        /// vanished (menu closed, list refiltered) we go where the game went, as
-        /// a dropdown does when its list closes, or else fall back to the nearest
-        /// surviving index rather than jumping to the top, which is far less
-        /// disorienting mid-task.
+        /// vanished (menu closed, list refiltered) we go where the game went. A
+        /// dropdown moves focus like that when its list closes. Else we take the
+        /// nearest index that is left. A jump to the top would confuse the player.
         /// </summary>
         public void Reconcile(IReadOnlyList<ulong> ring, int previousIndex)
         {
@@ -282,7 +281,7 @@ namespace UnityA11y.Unity
 
             _suppressor.Tick();
             if (source != null) Move(source);
-            // For the next key: by the time we see one, the box may have moved its caret for it.
+            // For the next key. The box may move its caret before we see that key.
             _inBox = TextBoxes.TryReadSelected(out _box);
         }
 
@@ -346,9 +345,9 @@ namespace UnityA11y.Unity
         }
 
         /// <summary>
-        /// Left, Right, Home and End move the caret while the player is in an edit box. In one with
-        /// many lines Up, Down and Enter belong to it too, and Up on its first line or Down on its
-        /// last one goes on to the next control. Judged by where the caret was before the key.
+        /// In an edit box Left, Right, Home and End move the caret. In one with many lines Up, Down
+        /// and Enter are its keys too, but Up on the first line and Down on the last one leave it.
+        /// Uses the caret from before the key.
         /// </summary>
         private bool BelongsToEditBox(KeyCode key)
         {

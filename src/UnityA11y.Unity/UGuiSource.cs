@@ -27,8 +27,8 @@ namespace UnityA11y.Unity
         public virtual int Priority => 0;
 
         protected const ulong RootId = 1;
-        // A control's id is its instance id, 32 bits. Above those: the lines of an edit box (line
-        // number, then the box), then the open list of a dropdown, then the groups.
+        // A control's id is its instance id, 32 bits. Above that: lines of an edit box (line
+        // number, then the box), then open dropdown lists, then groups.
         private const int LineShift = 32;
         private const ulong FirstListId = 1UL << 61;
         protected const ulong FirstGroupId = 1UL << 62;
@@ -230,7 +230,7 @@ namespace UnityA11y.Unity
             }
             catch (Exception)
             {
-                // One malformed control must not take down the whole tree.
+                // One bad control must not break the whole tree.
                 return null;
             }
             if (node == null || into.Contains(node.Id)) return null;
@@ -246,9 +246,8 @@ namespace UnityA11y.Unity
         }
 
         /// <summary>
-        /// A group keeps its id for as long as it is on screen under the same name. Another menu
-        /// gets another id, also when it has just as many groups: NVDA reads a group's name only
-        /// when its id was not around the focus before.
+        /// A group keeps its id while it is on screen with the same name. Another menu gets new
+        /// ids. NVDA reads a group's name only when its id is new around the focus.
         /// </summary>
         private ulong GroupId(object key, string label, Dictionary<KeyValuePair<object, string>, ulong> seen)
         {
@@ -264,9 +263,8 @@ namespace UnityA11y.Unity
         private static ulong LineId(ulong box, int line) => ((ulong)(line + 1) << LineShift) + box;
 
         /// <summary>
-        /// The text of an edit box goes below it, a run per line. With the caret on the box itself
-        /// that makes a UIA TextPattern, and the screen reader then reads letters, words, lines
-        /// and selections the way it does everywhere else.
+        /// The text of an edit box goes below it, one run per line. The caret goes on the box.
+        /// That makes a UIA TextPattern, and the screen reader does the reading.
         /// </summary>
         private void AddLines(AccessSnapshot into, AccessNode node, Selectable sel)
         {
@@ -297,7 +295,7 @@ namespace UnityA11y.Unity
             node.SelectionFocusIndex = character;
         }
 
-        /// <summary>The box the player is in has more or fewer lines than the tree.</summary>
+        /// <summary>True when the player's box has more or fewer lines than the tree.</summary>
         private bool LinesChanged()
         {
             int count;
@@ -311,10 +309,9 @@ namespace UnityA11y.Unity
         // ---- Lists of a dropdown -----------------------------------------------
 
         /// <summary>
-        /// Takes the options of open dropdowns out of the list of controls, by the id of their
-        /// dropdown. They are toggles to Unity, and read as check boxes after everything else on
-        /// screen. The scroll bar beside them and the invisible button behind them have no use
-        /// here, and neither has a list that was closed and is still fading out.
+        /// Takes the options of open dropdowns out of the controls, by the id of their dropdown.
+        /// Unity makes them toggles, so they would read as check boxes at the end of the screen.
+        /// Drops the list's scroll bar, the invisible button behind it, and lists that fade out.
         /// </summary>
         private static Dictionary<ulong, List<Selectable>> TakeListOptions(List<Selectable> controls)
         {
@@ -352,9 +349,9 @@ namespace UnityA11y.Unity
         // ---- Grids -------------------------------------------------------------
 
         /// <summary>
-        /// Row and column of every control in a GridLayoutGroup, read off the screen, so the
-        /// grid's corner, axis and wrapping are already in it. One row or one column is a list,
-        /// and "n of m" says enough there.
+        /// Row and column of every control in a GridLayoutGroup. Taken from the screen, so the
+        /// grid's corner, axis and wrapping do not matter. One row or one column is a list, and
+        /// "n of m" is enough there.
         /// </summary>
         protected virtual void FindCells(List<Selectable> controls)
         {
@@ -362,7 +359,7 @@ namespace UnityA11y.Unity
             var seen = new Dictionary<int, Dictionary<int, KeyValuePair<int, int>>>();
             for (int i = 0; i < controls.Count; i++)
             {
-                // The control is the cell, or sits a little way inside it.
+                // The control is the cell, or sits just inside it.
                 var cell = controls[i].transform;
                 for (int up = 0; up < 3 && cell.parent != null; up++, cell = cell.parent)
                 {
@@ -483,7 +480,7 @@ namespace UnityA11y.Unity
                 var group = t.GetComponent<CanvasGroup>();
                 if (group != null)
                 {
-                    // A dropdown's list fades in, and focus is on one of its options from the start.
+                    // A dropdown's list fades in, but focus is on an option from the start.
                     if (group.alpha <= 0.01f && !DropLists.IsOption(s)) return false;
                     if (group.ignoreParentGroups) break;
                 }
@@ -569,7 +566,7 @@ namespace UnityA11y.Unity
             var toggle = Compat.As<Toggle>(sel);
             if (toggle != null && node.Role == AccessRole.ListBoxOption)
             {
-                // Only the current one says so. The rest would each read "not selected".
+                // Only on the current one. Else all the others read "not selected".
                 node.Selected = toggle.isOn;
                 node.AddAction(AccessAction.Click);
                 return;
@@ -636,8 +633,8 @@ namespace UnityA11y.Unity
             TextBoxState box;
             if (TextBoxes.TryRead(sel, out box))
             {
-                // No Value: the text is in the lines below, and with both the screen reader would
-                // read the whole text again after every letter.
+                // No Value: the text is in the lines below. With both, the screen reader reads
+                // the whole text again after every letter.
                 _boxes[node.Id] = box;
                 PlaceCaret(node, box);
                 if (box.Text.Length == 0) node.Placeholder = PlaceholderOf(sel);
@@ -691,7 +688,7 @@ namespace UnityA11y.Unity
 
             if (line >= 0)
             {
-                // The box itself came first, so its text is fresh.
+                // The box came first, so its text is fresh.
                 TextBoxState box;
                 if (!_boxes.TryGetValue(id - ((ulong)(line + 1) << LineShift), out box)) return false;
                 AccessText.Lines(box.Text, _lines);
@@ -711,8 +708,8 @@ namespace UnityA11y.Unity
 
         /// <summary>
         /// One decision per frame, so the focused control and its children are refreshed
-        /// together or not at all. A caret that moved does not wait: the screen reader reads the
-        /// letter it lands on right after the key.
+        /// together or not at all. A moved caret does not wait: the screen reader reads its
+        /// letter right after the key.
         /// </summary>
         private bool RefreshAllowedThisFrame()
         {
@@ -1265,7 +1262,7 @@ namespace UnityA11y.Unity
                 catch (System.Reflection.ReflectionTypeLoadException) { }
             }
             if (_tmpText != null) _textProp = _tmpText.GetProperty("text");
-            // Looked up once: an edit box is read every frame while the player types in it.
+            // Look these up once. An edit box is read every frame while the player types.
             if (_tmpInputField != null)
             {
                 _boxText = _tmpInputField.GetProperty("text");

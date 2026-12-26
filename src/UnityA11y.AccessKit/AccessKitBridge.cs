@@ -115,9 +115,8 @@ namespace UnityA11y.AccessKitInterop
         private bool _steppedAside;
 
         /// <summary>
-        /// The player closed the window, and the game has not heard of it. The host has to quit
-        /// the game from its own update, where none of our code is on the stack below it, and
-        /// set this back to false.
+        /// The player closed the window, but the game does not know yet. The host must quit the
+        /// game from its own update, then set this to false.
         /// </summary>
         public bool CloseAsked { get; set; }
 
@@ -273,14 +272,12 @@ namespace UnityA11y.AccessKitInterop
         // ---- Closing the window ------------------------------------------------
 
         /// <summary>
-        /// Alt+F4 and the close button reach the game as WM_CLOSE, and a Mono game shuts down
-        /// inside that message, runtime and all. Our window procedure is still on the stack
-        /// then, waiting for the message to come back to code that is gone, and the game crashes
-        /// on its way out. So hand the window back first, and let the message come round again
-        /// with none of our code below it.
+        /// Alt+F4 and the close button send WM_CLOSE. A Mono game shuts down inside that message.
+        /// Our window procedure is still on the stack then, its code is gone, and the game
+        /// crashes. So give the window back first, then send the message again.
         ///
-        /// False when another hook sits on top of ours, an overlay for example: that one cannot be
-        /// taken off here. The message then ends here, and <see cref="CloseAsked"/> is set.
+        /// False when another hook (an overlay) sits on top of ours. We cannot take that one off.
+        /// The message stops here and <see cref="CloseAsked"/> is set.
         /// </summary>
         private bool StepAside(IntPtr hWnd, IntPtr wParam, IntPtr lParam)
         {
@@ -297,9 +294,8 @@ namespace UnityA11y.AccessKitInterop
         }
 
         /// <summary>
-        /// Still running after a WM_CLOSE: the game said no (a "save first?" question, say). Take
-        /// the window again, once the message has been handled. The adapter was there all along,
-        /// so the screen reader keeps its tree. Call every frame.
+        /// Still running after WM_CLOSE? Then the game said no ("save first?"). Take the window
+        /// back. The adapter never left, so the screen reader keeps its tree. Call every frame.
         /// </summary>
         public void StepBack()
         {

@@ -30,8 +30,8 @@ namespace UnityA11y.Unity
 #endif
     {
         /// <summary>
-        /// Reserved node ids. Sources must not use these, nor the last few before ulong.MaxValue,
-        /// where the other announcers are.
+        /// Reserved node ids. Sources must not use them, nor the last few before ulong.MaxValue.
+        /// The other announcers sit there.
         /// </summary>
         public const ulong RootId = 1;
         public const ulong AnnouncerId = 2;
@@ -216,22 +216,19 @@ namespace UnityA11y.Unity
                 return;
             }
 
-            // The screen reader fetches the text a moment after the event. Each message gets a
-            // node of its own, in turn, or the second of two quick ones would be read twice and
-            // the first not at all.
+            // The screen reader gets the text a moment after the event. With one node, the
+            // second of two quick messages is read twice and the first is lost. So take turns.
             _nextAnnouncer = (slot + 1) % _announcers.Length;
             var node = _announcers[slot];
 
-            // The same message as last time in this node is no change, so it would not be
-            // announced. A trailing space makes it one. It is never spoken, unlike the
-            // zero-width space you might reach for first, which some symbol levels
-            // do read out.
+            // Same message as last time in this node = no change, so nothing is read. A space at
+            // the end makes it a change. It is never spoken. A zero-width space sometimes is.
             node.Value = node.Value == message ? message + " " : message;
             node.Live = assertive ? LiveSetting.Assertive : LiveSetting.Polite;
             _bridge.Push(_snapshot);
         }
 
-        /// <summary>Puts this announcer in the tree, with the text it had if it was there before.</summary>
+        /// <summary>Puts this announcer in the tree. It keeps the text it had.</summary>
         private bool EnsureAnnouncer(int slot)
         {
             ulong id = slot == 0 ? AnnouncerId : ulong.MaxValue - (ulong)slot;
@@ -257,7 +254,7 @@ namespace UnityA11y.Unity
             var parts = new List<string>(4);
             if (!string.IsNullOrEmpty(node.Label)) parts.Add(node.Label);
             string value = node.Value;
-            // The text of an edit box is in its lines.
+            // An edit box has its text in its lines.
             for (int i = 0; i < node.Children.Count; i++)
             {
                 var line = _snapshot.Find(node.Children[i]);
@@ -290,7 +287,7 @@ namespace UnityA11y.Unity
                 _bridge.StepBack();
                 if (_bridge.CloseAsked)
                 {
-                    // The same as the close button: the game may still say no.
+                    // Same as the close button: the game may still say no.
                     _bridge.CloseAsked = false;
                     Application.Quit();
                 }
@@ -333,7 +330,7 @@ namespace UnityA11y.Unity
         /// same frame instead of the next. Call it from LateUpdate (the Mono flavour does it
         /// itself; under IL2CPP the host calls it, from MelonMod.OnLateUpdate for example).
         /// Cheap: it reads the focus owner and pushes only when focus moved. In an edit box it
-        /// also sends the caret, which the box moves after Tick has run.
+        /// also sends the caret, which moves after Tick.
         ///
         /// A frame matters more than it looks. The screen reader's own requests to the game
         /// window (WM_GETOBJECT, the window's MSAA object) are answered only when Unity reads
@@ -350,10 +347,9 @@ namespace UnityA11y.Unity
         }
 
         /// <summary>
-        /// An edit box handles this frame's keys after Tick. NVDA waits about 100 ms for the caret
-        /// after each key and then reads where it is, so a caret sent a frame late means the
-        /// letter before the right one whenever the game is slow. A key that adds or removes a
-        /// line changes the tree itself, hence the rebuild.
+        /// An edit box handles this frame's keys after Tick. NVDA waits about 100 ms for the
+        /// caret, then reads where it is. Send the caret a frame late in a slow game and NVDA
+        /// reads the wrong letter. A key that adds or removes a line changes the tree: rebuild.
         /// </summary>
         private void PublishCaret()
         {
@@ -514,7 +510,7 @@ namespace UnityA11y.Unity
                 return;
             }
 
-            // The source cleared the snapshot, so the announcers have to be re-added.
+            // The source cleared the snapshot. Put the announcers back.
             for (int i = 0; i < _announcers.Length; i++)
                 if (_announcers[i] != null) EnsureAnnouncer(i);
 
