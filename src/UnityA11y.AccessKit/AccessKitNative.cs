@@ -281,6 +281,19 @@ namespace UnityA11y.AccessKitInterop
             accesskit_node_set_value_with_length(node, b, (UIntPtr)b.Length);
         }
 
+        private static readonly byte[] Nothing = new byte[1];
+
+        /// <summary>
+        /// The text of a TextRun, empty or not. AccessKit unwraps this value whenever it walks
+        /// the text, so a run without one takes the process down. Other roles must not get an
+        /// empty value: it would give them a value pattern they do not want.
+        /// </summary>
+        internal static void SetRunText(IntPtr node, string s)
+        {
+            if (string.IsNullOrEmpty(s)) accesskit_node_set_value_with_length(node, Nothing, UIntPtr.Zero);
+            else SetValue(node, s);
+        }
+
         internal static void SetPlaceholder(IntPtr node, string s)
         {
             if (string.IsNullOrEmpty(s)) return;

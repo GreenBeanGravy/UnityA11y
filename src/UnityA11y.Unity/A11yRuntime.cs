@@ -274,6 +274,17 @@ namespace UnityA11y.Unity
         /// </summary>
         public void Tick()
         {
+            if (_bridge != null)
+            {
+                _bridge.StepBack();
+                if (_bridge.CloseAsked)
+                {
+                    // The same as the close button: the game may still say no.
+                    _bridge.CloseAsked = false;
+                    Application.Quit();
+                }
+            }
+
             // Before anything changes the snapshot: a WM_GETOBJECT answered here reads it.
             if (PumpWindowMessages) _bridge?.PumpSentMessages();
 

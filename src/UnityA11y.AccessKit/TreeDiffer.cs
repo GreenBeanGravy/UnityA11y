@@ -58,7 +58,7 @@ namespace UnityA11y.AccessKitInterop
         public bool LastWasFull { get; private set; }
 
         public string ToolkitName = "UnityA11y";
-        public string ToolkitVersion = "0.2.0";
+        public string ToolkitVersion = "0.4.0";
 
         /// <summary>
         /// Returns true if anything at all changed since the previous frame.
@@ -135,7 +135,7 @@ namespace UnityA11y.AccessKitInterop
             for (int i = 0; i < _delta.Count; i++)
             {
                 var n = _delta[i];
-                AK.accesskit_tree_update_push_node(update, n.Id, NodeBuilder.Build(n));
+                AK.accesskit_tree_update_push_node(update, n.Id, NodeBuilder.Build(n, snap));
             }
 
             if (_pendingFull)
@@ -236,7 +236,7 @@ namespace UnityA11y.AccessKitInterop
         /// a Rust panic, which ABORTS THE PROCESS rather than raising something catchable. A
         /// screen reader losing a text field is recoverable; the game vanishing mid-round is not.
         /// </summary>
-        private static void WriteText(IntPtr node, AccessNode n)
+        private static void WriteText(IntPtr node, AccessNode n, AccessSnapshot snap)
         {
             if (n.CharacterLengths != null)
             {
@@ -270,7 +270,7 @@ namespace UnityA11y.AccessKitInterop
             if (n.Direction.HasValue)
                 AK.accesskit_node_set_text_direction(node, (byte)n.Direction.Value);
 
-            if (n.HasTextSelection)
+            if (n.HasTextSelection && CaretIsInside(n, snap))
             {
                 AK.TextSelection sel = new AK.TextSelection
                 {
@@ -289,7 +289,42 @@ namespace UnityA11y.AccessKitInterop
             }
         }
 
-        public static IntPtr Build(AccessNode n)
+        private static ulong _lostCaret;
+
+        /// <summary>
+        /// AccessKit looks the caret's node up and unwraps the answer, so a caret in text that is
+        /// not in the tree, or that belongs to another control, takes the process down. Such a
+        /// caret is left out: the field still reads, only without a position in it.
+        /// </summary>
+        private static bool CaretIsInside(AccessNode n, AccessSnapshot snap)
+        {
+            if (HasRun(n, n.SelectionAnchorNode, snap, 0) && HasRun(n, n.SelectionFocusNode, snap, 0))
+            {
+                if (_lostCaret == n.Id) _lostCaret = 0;
+                return true;
+            }
+            if (_lostCaret != n.Id)
+            {
+                _lostCaret = n.Id;
+                A11yLog.Write("Node " + n.Id + " has its caret in text run " + n.SelectionAnchorNode + " to " +
+                    n.SelectionFocusNode + ", which is not below it in the tree. The caret is left out.");
+            }
+            return false;
+        }
+
+        private static bool HasRun(AccessNode n, ulong run, AccessSnapshot snap, int depth)
+        {
+            for (int i = 0; i < n.Children.Count; i++)
+            {
+                var child = snap.Find(n.Children[i]);
+                if (child == null) continue;
+                if (child.Id == run) return child.Role == AccessRole.TextRun;
+                if (depth < 8 && child.Children.Count > 0 && HasRun(child, run, snap, depth + 1)) return true;
+            }
+            return false;
+        }
+
+        public static IntPtr Build(AccessNode n, AccessSnapshot snap)
         {
             var node = AK.accesskit_node_new((byte)n.Role);
 
@@ -300,7 +335,8 @@ namespace UnityA11y.AccessKitInterop
             if (!string.IsNullOrEmpty(n.Description) && n.Description != n.Label)
                 AK.SetDescription(node, n.Description);
 
-            AK.SetValue(node, n.Value);
+            if (n.Role == AccessRole.TextRun) AK.SetRunText(node, n.Value);
+            else AK.SetValue(node, n.Value);
             AK.SetPlaceholder(node, n.Placeholder);
             AK.SetShortcut(node, n.KeyboardShortcut);
 
@@ -332,7 +368,7 @@ namespace UnityA11y.AccessKitInterop
             if (n.SizeOfSet.HasValue) AK.accesskit_node_set_size_of_set(node, (UIntPtr)n.SizeOfSet.Value);
             if (n.Level.HasValue) AK.accesskit_node_set_level(node, (UIntPtr)n.Level.Value);
 
-            WriteText(node, n);
+            WriteText(node, n, snap);
 
             if (n.HasBounds)
             {

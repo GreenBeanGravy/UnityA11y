@@ -26,6 +26,7 @@ namespace UnityA11y.AccessKitInterop
         private const uint WM_GETOBJECT = 0x003D;
         private const uint WM_ACTIVATE = 0x0006;
         private const uint WM_DESTROY = 0x0002;
+        private const uint WM_CLOSE = 0x0010;
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -38,6 +39,12 @@ namespace UnityA11y.AccessKitInterop
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
         private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
         private static extern IntPtr CallWindowProc(IntPtr prev, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -104,6 +111,15 @@ namespace UnityA11y.AccessKitInterop
         private IntPtr _hwnd;
         private IntPtr _adapter;
         private IntPtr _prevWndProc;
+        private IntPtr _ownWndProc;
+        private bool _steppedAside;
+
+        /// <summary>
+        /// The player closed the window, and the game has not heard of it. The host has to quit
+        /// the game from its own update, where none of our code is on the stack below it, and
+        /// set this back to false.
+        /// </summary>
+        public bool CloseAsked { get; set; }
 
         // These delegates MUST outlive every native call that can reach them.
         // Letting one be collected produces an access violation minutes later,
@@ -190,8 +206,9 @@ namespace UnityA11y.AccessKitInterop
 
             _wndProcKeepAlive = WndProc;
             SetLastError(0);
-            var newProc = Marshal.GetFunctionPointerForDelegate(_wndProcKeepAlive);
-            _prevWndProc = SetWindowProc(_hwnd, newProc);
+            _ownWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcKeepAlive);
+            _steppedAside = false;
+            _prevWndProc = SetWindowProc(_hwnd, _ownWndProc);
             if (_prevWndProc == IntPtr.Zero)
             {
                 Log("Failed to subclass the window procedure (error " +
@@ -251,6 +268,46 @@ namespace UnityA11y.AccessKitInterop
             if (!IsRunning) return;
             MSG msg;
             PeekMessage(out msg, IntPtr.Zero, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+
+        // ---- Closing the window ------------------------------------------------
+
+        /// <summary>
+        /// Alt+F4 and the close button reach the game as WM_CLOSE, and a Mono game shuts down
+        /// inside that message, runtime and all. Our window procedure is still on the stack
+        /// then, waiting for the message to come back to code that is gone, and the game crashes
+        /// on its way out. So hand the window back first, and let the message come round again
+        /// with none of our code below it.
+        ///
+        /// False when another hook sits on top of ours, an overlay for example: that one cannot be
+        /// taken off here. The message then ends here, and <see cref="CloseAsked"/> is set.
+        /// </summary>
+        private bool StepAside(IntPtr hWnd, IntPtr wParam, IntPtr lParam)
+        {
+            if (_steppedAside || _prevWndProc == IntPtr.Zero || IntPtr.Size != 8) return false;
+            if (GetWindowLongPtr64(hWnd, GWLP_WNDPROC) != _ownWndProc) return false;
+            SetWindowProc(hWnd, _prevWndProc);
+            if (!PostMessage(hWnd, WM_CLOSE, wParam, lParam))
+            {
+                SetWindowProc(hWnd, _ownWndProc);
+                return false;
+            }
+            _steppedAside = true;
+            return true;
+        }
+
+        /// <summary>
+        /// Still running after a WM_CLOSE: the game said no (a "save first?" question, say). Take
+        /// the window again, once the message has been handled. The adapter was there all along,
+        /// so the screen reader keeps its tree. Call every frame.
+        /// </summary>
+        public void StepBack()
+        {
+            if (!_steppedAside || !IsRunning) return;
+            MSG msg;
+            if (PeekMessage(out msg, _hwnd, WM_CLOSE, WM_CLOSE, PM_NOREMOVE)) return;
+            _steppedAside = false;
+            if (IsWindow(_hwnd)) _prevWndProc = SetWindowProc(_hwnd, _ownWndProc);
         }
 
         public bool TryDequeueAction(out PendingAction action)
@@ -374,6 +431,11 @@ namespace UnityA11y.AccessKitInterop
                     var events = AK.accesskit_windows_adapter_update_window_focus_state(_adapter, focused);
                     if (events != IntPtr.Zero) AK.accesskit_windows_queued_events_raise(events);
                 }
+                else if (msg == WM_CLOSE)
+                {
+                    if (!StepAside(hWnd, wParam, lParam)) CloseAsked = true;
+                    return IntPtr.Zero;
+                }
                 else if (msg == WM_DESTROY)
                 {
                     Detach();
@@ -450,11 +512,12 @@ namespace UnityA11y.AccessKitInterop
 
         private void Detach()
         {
-            if (_prevWndProc != IntPtr.Zero && _hwnd != IntPtr.Zero && IsWindow(_hwnd))
+            if (_prevWndProc != IntPtr.Zero && !_steppedAside && _hwnd != IntPtr.Zero && IsWindow(_hwnd))
             {
                 SetWindowProc(_hwnd, _prevWndProc);
             }
             _prevWndProc = IntPtr.Zero;
+            _steppedAside = false;
 
             if (_adapter != IntPtr.Zero)
             {
