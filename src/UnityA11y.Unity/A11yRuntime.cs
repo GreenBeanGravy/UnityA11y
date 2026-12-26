@@ -325,7 +325,8 @@ namespace UnityA11y.Unity
         /// Publish a focus move the host made after this frame's <see cref="Tick"/>, in the
         /// same frame instead of the next. Call it from LateUpdate (the Mono flavour does it
         /// itself; under IL2CPP the host calls it, from MelonMod.OnLateUpdate for example).
-        /// Cheap: it reads the focus owner and pushes only when focus moved.
+        /// Cheap: it reads the focus owner and pushes only when focus moved. In an edit box it
+        /// also sends the caret, which the box moves after Tick has run.
         ///
         /// A frame matters more than it looks. The screen reader's own requests to the game
         /// window (WM_GETOBJECT, the window's MSAA object) are answered only when Unity reads
@@ -336,9 +337,23 @@ namespace UnityA11y.Unity
         {
             if (_active == null || _nav == null) return;
             _nav.Tick(_active);
-            PublishFocus();
+            if (!PublishFocus()) PublishCaret();
             TraceFocusPush();
             if (PumpWindowMessages) _bridge?.PumpSentMessages();
+        }
+
+        /// <summary>
+        /// An edit box handles this frame's keys after Tick. NVDA waits about 100 ms for the caret
+        /// after each key and then reads where it is, so a caret sent a frame late means the
+        /// letter before the right one whenever the game is slow. A key that adds or removes a
+        /// line changes the tree itself, hence the rebuild.
+        /// </summary>
+        private void PublishCaret()
+        {
+            var live = _snapshot.Find(_nav.CurrentId);
+            if (live == null || !live.HasTextSelection) return;
+            if (_active.IsDirty) Rebuild();
+            else if (RefreshFocused()) _bridge.Push(_snapshot);
         }
 
         private ulong _rebuiltForFocus;

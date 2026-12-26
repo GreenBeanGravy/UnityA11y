@@ -265,8 +265,8 @@ namespace UnityA11y.Core
                 h = h * 31 + (HasTextSelection ? 1 : 0);
                 h = h * 31 + SelectionAnchorIndex;
                 h = h * 31 + SelectionFocusIndex;
-                h = h * 31 + (int)SelectionAnchorNode;
-                h = h * 31 + (int)SelectionFocusNode;
+                h = HashId(h, SelectionAnchorNode);
+                h = HashId(h, SelectionFocusNode);
                 // Bounds are quantised: sub-pixel jitter from animated layouts
                 // would otherwise resend every node every frame.
                 h = h * 31 + (HasBounds ? (int)X * 7 + (int)Y * 13 + (int)Width * 17 + (int)Height * 19 : 0);
@@ -281,9 +281,18 @@ namespace UnityA11y.Core
             {
                 int h = 19;
                 for (int i = 0; i < Children.Count; i++)
-                    h = h * 31 + Children[i].GetHashCode();
+                    h = HashId(h, Children[i]);
                 return h;
             }
+        }
+
+        /// <summary>
+        /// Both halves, one after the other. The lines of an edit box often differ only in the
+        /// high half, and a caret that moved to another line has to be sent.
+        /// </summary>
+        private static int HashId(int h, ulong id)
+        {
+            unchecked { return (h * 31 + (int)id) * 31 + (int)(id >> 32); }
         }
 
         private static int HashDouble(double? d) =>
