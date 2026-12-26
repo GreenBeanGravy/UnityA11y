@@ -256,7 +256,14 @@ namespace UnityA11y.Unity
 
             var parts = new List<string>(4);
             if (!string.IsNullOrEmpty(node.Label)) parts.Add(node.Label);
-            if (!string.IsNullOrEmpty(node.Value)) parts.Add(node.Value);
+            string value = node.Value;
+            // The text of an edit box is in its lines.
+            for (int i = 0; i < node.Children.Count; i++)
+            {
+                var line = _snapshot.Find(node.Children[i]);
+                if (line != null && line.Role == AccessRole.TextRun) value += line.Value;
+            }
+            if (!string.IsNullOrEmpty(value)) parts.Add(value.Trim());
             if (node.PositionInSet.HasValue && node.SizeOfSet.HasValue)
                 parts.Add(node.PositionInSet.Value + " of " + node.SizeOfSet.Value);
 
@@ -466,6 +473,8 @@ namespace UnityA11y.Unity
             live.PositionInSet = _refreshScratch.PositionInSet;
             live.SizeOfSet = _refreshScratch.SizeOfSet;
             live.Level = _refreshScratch.Level;
+            live.RowIndex = _refreshScratch.RowIndex;
+            live.ColumnIndex = _refreshScratch.ColumnIndex;
             live.CharacterLengths = _refreshScratch.CharacterLengths;
             live.WordStarts = _refreshScratch.WordStarts;
             live.Direction = _refreshScratch.Direction;

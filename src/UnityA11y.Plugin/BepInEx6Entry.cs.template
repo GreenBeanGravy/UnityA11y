@@ -15,7 +15,7 @@ using UnityA11y.Unity;
 
 namespace UnityA11y.Plugin
 {
-    [BepInPlugin("dev.unitya11y.base", "Unity Accessibility Base", "0.3.0")]
+    [BepInPlugin("dev.unitya11y.base", "Unity Accessibility Base", "0.4.0")]
     public class A11yBepInEx6Plugin : BasePlugin
     {
         internal static A11yBepInEx6Plugin Instance;

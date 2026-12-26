@@ -238,7 +238,8 @@ namespace UnityA11y.Unity
 
         /// <summary>
         /// Keeps the cursor valid across tree rebuilds. If the focused node
-        /// vanished (menu closed, list refiltered) we fall back to the nearest
+        /// vanished (menu closed, list refiltered) we go where the game went, as
+        /// a dropdown does when its list closes, or else fall back to the nearest
         /// surviving index rather than jumping to the top, which is far less
         /// disorienting mid-task.
         /// </summary>
@@ -250,6 +251,11 @@ namespace UnityA11y.Unity
                 for (int i = 0; i < ring.Count; i++)
                     if (ring[i] == CurrentId) return;
             }
+            var es = EventSystem.current;
+            var selected = es != null ? es.currentSelectedGameObject : null;
+            ulong picked = selected != null ? UGuiSource.StableId(selected) : 0;
+            for (int i = 0; picked != 0 && i < ring.Count; i++)
+                if (ring[i] == picked) { SetFocus(picked); return; }
             int idx = Mathf.Clamp(previousIndex, 0, ring.Count - 1);
             SetFocus(ring[idx]);
         }
@@ -263,6 +269,8 @@ namespace UnityA11y.Unity
         }
 
         private int _tickedFrame = -1;
+        private bool _inBox;
+        private TextBoxState _box;
 
         public void Tick(IUiSource source)
         {
@@ -273,13 +281,18 @@ namespace UnityA11y.Unity
             _tickedFrame = frame;
 
             _suppressor.Tick();
-            if (source == null) return;
+            if (source != null) Move(source);
+            // For the next key: by the time we see one, the box may have moved its caret for it.
+            _inBox = TextBoxes.TryReadSelected(out _box);
+        }
 
+        private void Move(IUiSource source)
+        {
             var ring = source.FocusRing;
             if (ring == null || ring.Count == 0) return;
 
             KeyCode pressed = PollKey();
-            if (pressed == KeyCode.None) return;
+            if (pressed == KeyCode.None || BelongsToEditBox(pressed)) return;
 
             int index = IndexOf(ring);
             if (index < 0) index = 0;
@@ -330,6 +343,21 @@ namespace UnityA11y.Unity
             {
                 RepeatRequested?.Invoke();
             }
+        }
+
+        /// <summary>
+        /// Left, Right, Home and End move the caret while the player is in an edit box. In one with
+        /// many lines Up, Down and Enter belong to it too, and Up on its first line or Down on its
+        /// last one goes on to the next control. Judged by where the caret was before the key.
+        /// </summary>
+        private bool BelongsToEditBox(KeyCode key)
+        {
+            if (!_inBox) return false;
+            if (key == Decrease || key == Increase || key == First || key == Last) return true;
+            if (!_box.ManyLines) return false;
+            if (key == Activate || key == ActivateAlt) return true;
+            if (key == Previous) return _box.Caret > 0 && _box.Text.LastIndexOf('\n', _box.Caret - 1) >= 0;
+            return key == Next && _box.Text.IndexOf('\n', _box.Caret) >= 0;
         }
 
         public void SetFocus(ulong id)

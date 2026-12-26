@@ -27,15 +27,24 @@ namespace UnityA11y.Unity
         public virtual int Priority => 0;
 
         protected const ulong RootId = 1;
-        // Ids 1 and 2 are reserved by A11yRuntime for the root and the
-        // live-region announcer, so group nodes start well clear of them.
-        protected const ulong FirstGroupId = 16;
+        // A control's id is its instance id, 32 bits. Above those: the lines of an edit box (line
+        // number, then the box), then the open list of a dropdown, then the groups.
+        private const int LineShift = 32;
+        private const ulong FirstListId = 1UL << 61;
+        protected const ulong FirstGroupId = 1UL << 62;
 
         private readonly List<ulong> _focusRing = new List<ulong>();
         private readonly Dictionary<ulong, Selectable> _selectableById = new Dictionary<ulong, Selectable>();
         private readonly Dictionary<ulong, int> _setSizeById = new Dictionary<ulong, int>();
         private readonly Dictionary<ulong, int> _setIndexById = new Dictionary<ulong, int>();
         private readonly List<Selectable> _scratch = new List<Selectable>();
+        private readonly List<string> _lines = new List<string>();
+        private readonly Dictionary<ulong, TextBoxState> _boxes = new Dictionary<ulong, TextBoxState>();
+        private readonly Dictionary<ulong, int> _lineCounts = new Dictionary<ulong, int>();
+        private readonly Dictionary<ulong, KeyValuePair<int, int>> _cells = new Dictionary<ulong, KeyValuePair<int, int>>();
+        private Dictionary<KeyValuePair<object, string>, ulong> _groupIds = new Dictionary<KeyValuePair<object, string>, ulong>();
+        private ulong _nextGroupId = FirstGroupId;
+        private ulong _typing;
 
         private int _lastSignature;
         private bool _dirty = true;
@@ -80,7 +89,7 @@ namespace UnityA11y.Unity
         {
             get
             {
-                if (_dirty) return true;
+                if (_dirty || LinesChanged()) return true;
                 float now = Time.unscaledTime;
                 if (now < _nextSignatureAt) return false;
                 _nextSignatureAt = now + SignatureInterval;
@@ -124,6 +133,8 @@ namespace UnityA11y.Unity
             _selectableById.Clear();
             _setSizeById.Clear();
             _setIndexById.Clear();
+            _boxes.Clear();
+            _lineCounts.Clear();
 
             var root = new AccessNode(RootId, AccessRole.Window)
             {
@@ -134,7 +145,9 @@ namespace UnityA11y.Unity
             into.RootId = RootId;
 
             CollectSelectables(_scratch);
+            var options = TakeListOptions(_scratch);
             SortInReadingOrder(_scratch);
+            FindCells(_scratch);
 
             // Bucket by group key, preserving reading order within each group.
             var groupOrder = new List<object>();
@@ -157,7 +170,7 @@ namespace UnityA11y.Unity
             // A single group adds a container announcement with no information in
             // it, so flatten in that case and parent controls straight to the root.
             bool useGroups = groupOrder.Count > 1;
-            ulong nextGroupId = FirstGroupId;
+            var groupIds = new Dictionary<KeyValuePair<object, string>, ulong>();
 
             // Flattened: the root is the controls' container, and AccessKit answers UIA
             // SizeOfSet from the container, so it has to carry the count or every control
@@ -172,9 +185,10 @@ namespace UnityA11y.Unity
 
                 if (useGroups)
                 {
-                    var groupNode = new AccessNode(nextGroupId++, AccessRole.Group)
+                    string label = GroupLabelFor(key);
+                    var groupNode = new AccessNode(GroupId(key, label, groupIds), AccessRole.Group)
                     {
-                        Label = GroupLabelFor(key),
+                        Label = label,
                         Focusable = false,
                         SizeOfSet = bucket.Count,
                     };
@@ -185,30 +199,226 @@ namespace UnityA11y.Unity
 
                 for (int i = 0; i < bucket.Count; i++)
                 {
-                    var sel = bucket[i];
-                    AccessNode node;
-                    try
-                    {
-                        node = BuildNodeFor(sel, i + 1, bucket.Count);
-                    }
-                    catch (Exception)
-                    {
-                        // One malformed control must not take down the whole tree.
-                        continue;
-                    }
-                    if (node == null) continue;
+                    var node = AddControl(into, parent, bucket[i], i + 1, bucket.Count);
+                    List<Selectable> choices;
+                    if (node == null || !options.TryGetValue(node.Id, out choices)) continue;
 
-                    into.Add(node);
-                    parent.Children.Add(node.Id);
-                    _selectableById[node.Id] = sel;
-                    _setIndexById[node.Id] = i + 1;
-                    _setSizeById[node.Id] = bucket.Count;
-                    if (node.Focusable && !node.Disabled) _focusRing.Add(node.Id);
+                    var list = new AccessNode(FirstListId + node.Id, AccessRole.ListBox)
+                    {
+                        Label = node.Label,
+                        Focusable = false,
+                        SizeOfSet = choices.Count,
+                    };
+                    into.Add(list);
+                    parent.Children.Add(list.Id);
+                    for (int c = 0; c < choices.Count; c++)
+                        AddControl(into, list, choices[c], c + 1, choices.Count);
                 }
             }
+            _groupIds = groupIds;
 
             if (into.FocusId == 0 || !into.Contains(into.FocusId))
                 into.FocusId = _focusRing.Count > 0 ? _focusRing[0] : RootId;
+        }
+
+        private AccessNode AddControl(AccessSnapshot into, AccessNode parent, Selectable sel, int index, int total)
+        {
+            AccessNode node;
+            try
+            {
+                node = BuildNodeFor(sel, index, total);
+            }
+            catch (Exception)
+            {
+                // One malformed control must not take down the whole tree.
+                return null;
+            }
+            if (node == null || into.Contains(node.Id)) return null;
+
+            into.Add(node);
+            parent.Children.Add(node.Id);
+            _selectableById[node.Id] = sel;
+            _setIndexById[node.Id] = index;
+            _setSizeById[node.Id] = total;
+            if (node.Focusable && !node.Disabled) _focusRing.Add(node.Id);
+            AddLines(into, node, sel);
+            return node;
+        }
+
+        /// <summary>
+        /// A group keeps its id for as long as it is on screen under the same name. Another menu
+        /// gets another id, also when it has just as many groups: NVDA reads a group's name only
+        /// when its id was not around the focus before.
+        /// </summary>
+        private ulong GroupId(object key, string label, Dictionary<KeyValuePair<object, string>, ulong> seen)
+        {
+            var group = new KeyValuePair<object, string>(KeyIdentity(key), label);
+            ulong id;
+            if (!_groupIds.TryGetValue(group, out id)) id = _nextGroupId++;
+            seen[group] = id;
+            return id;
+        }
+
+        // ---- Edit boxes ---------------------------------------------------------
+
+        private static ulong LineId(ulong box, int line) => ((ulong)(line + 1) << LineShift) + box;
+
+        /// <summary>
+        /// The text of an edit box goes below it, a run per line. With the caret on the box itself
+        /// that makes a UIA TextPattern, and the screen reader then reads letters, words, lines
+        /// and selections the way it does everywhere else.
+        /// </summary>
+        private void AddLines(AccessSnapshot into, AccessNode node, Selectable sel)
+        {
+            TextBoxState box;
+            if (!_boxes.TryGetValue(node.Id, out box)) return;
+            AccessText.Lines(box.Text, _lines);
+            _lineCounts[node.Id] = _lines.Count;
+            for (int i = 0; i < _lines.Count; i++)
+            {
+                var run = new AccessNode();
+                AccessText.FillRun(run, LineId(node.Id, i), _lines[i]);
+                into.Add(run);
+                node.Children.Add(run.Id);
+                _selectableById[run.Id] = sel;
+            }
+        }
+
+        private void PlaceCaret(AccessNode node, TextBoxState box)
+        {
+            AccessText.Lines(box.Text, _lines);
+            int line, character;
+            node.HasTextSelection = true;
+            AccessText.Locate(_lines, box.Anchor, out line, out character);
+            node.SelectionAnchorNode = LineId(node.Id, line);
+            node.SelectionAnchorIndex = character;
+            AccessText.Locate(_lines, box.Caret, out line, out character);
+            node.SelectionFocusNode = LineId(node.Id, line);
+            node.SelectionFocusIndex = character;
+        }
+
+        /// <summary>The box the player is in has more or fewer lines than the tree.</summary>
+        private bool LinesChanged()
+        {
+            int count;
+            TextBoxState box;
+            Selectable sel;
+            return _typing != 0 && _lineCounts.TryGetValue(_typing, out count) &&
+                   _selectableById.TryGetValue(_typing, out sel) && sel != null &&
+                   TextBoxes.TryRead(sel, out box) && AccessText.CountLines(box.Text) != count;
+        }
+
+        // ---- Lists of a dropdown -----------------------------------------------
+
+        /// <summary>
+        /// Takes the options of open dropdowns out of the list of controls, by the id of their
+        /// dropdown. They are toggles to Unity, and read as check boxes after everything else on
+        /// screen. The scroll bar beside them and the invisible button behind them have no use
+        /// here, and neither has a list that was closed and is still fading out.
+        /// </summary>
+        private static Dictionary<ulong, List<Selectable>> TakeListOptions(List<Selectable> controls)
+        {
+            var options = new Dictionary<ulong, List<Selectable>>();
+            Dictionary<int, ulong> owners = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                DropListState state;
+                if (!DropLists.TryGet(controls[i], out state) || state.List == null) continue;
+                if (owners == null) owners = new Dictionary<int, ulong>();
+                owners[state.List.GetInstanceID()] = state.Open ? StableId(controls[i].gameObject) : 0;
+                if (state.Blocker != null) owners[state.Blocker.GetInstanceID()] = 0;
+            }
+            if (owners == null) return options;
+
+            for (int i = controls.Count - 1; i >= 0; i--)
+            {
+                var sel = controls[i];
+                ulong owner = 0;
+                bool inList = false;
+                for (var t = sel.transform; t != null && !inList; t = t.parent)
+                    inList = owners.TryGetValue(t.gameObject.GetInstanceID(), out owner);
+                if (!inList) continue;
+                controls.RemoveAt(i);
+                if (owner == 0 || !DropLists.IsOption(sel)) continue;
+                List<Selectable> into;
+                if (!options.TryGetValue(owner, out into)) options[owner] = into = new List<Selectable>();
+                into.Add(sel);
+            }
+            foreach (var pair in options)
+                pair.Value.Sort((a, b) => a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex()));
+            return options;
+        }
+
+        // ---- Grids -------------------------------------------------------------
+
+        /// <summary>
+        /// Row and column of every control in a GridLayoutGroup, read off the screen, so the
+        /// grid's corner, axis and wrapping are already in it. One row or one column is a list,
+        /// and "n of m" says enough there.
+        /// </summary>
+        protected virtual void FindCells(List<Selectable> controls)
+        {
+            _cells.Clear();
+            var seen = new Dictionary<int, Dictionary<int, KeyValuePair<int, int>>>();
+            for (int i = 0; i < controls.Count; i++)
+            {
+                // The control is the cell, or sits a little way inside it.
+                var cell = controls[i].transform;
+                for (int up = 0; up < 3 && cell.parent != null; up++, cell = cell.parent)
+                {
+                    var grid = cell.parent.GetComponent<GridLayoutGroup>();
+                    if (grid == null) continue;
+                    Dictionary<int, KeyValuePair<int, int>> places;
+                    if (!seen.TryGetValue(grid.GetInstanceID(), out places))
+                        seen[grid.GetInstanceID()] = places = PlacesIn(grid);
+                    KeyValuePair<int, int> place;
+                    if (places.TryGetValue(cell.GetInstanceID(), out place))
+                        _cells[StableId(controls[i].gameObject)] = place;
+                    break;
+                }
+            }
+        }
+
+        private static Dictionary<int, KeyValuePair<int, int>> PlacesIn(GridLayoutGroup grid)
+        {
+            var places = new Dictionary<int, KeyValuePair<int, int>>();
+            var rows = new List<float>();
+            var columns = new List<float>();
+            var size = grid.cellSize;
+            var parent = grid.transform;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var child = parent.GetChild(i);
+                if (!child.gameObject.activeSelf) continue;
+                Note(rows, -child.localPosition.y, size.y / 2f);
+                Note(columns, child.localPosition.x, size.x / 2f);
+            }
+            if (rows.Count < 2 || columns.Count < 2) return places;
+            rows.Sort();
+            columns.Sort();
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var child = parent.GetChild(i);
+                if (!child.gameObject.activeSelf) continue;
+                places[child.GetInstanceID()] = new KeyValuePair<int, int>(
+                    Nearest(rows, -child.localPosition.y) + 1, Nearest(columns, child.localPosition.x) + 1);
+            }
+            return places;
+        }
+
+        private static void Note(List<float> known, float at, float tolerance)
+        {
+            for (int i = 0; i < known.Count; i++)
+                if (Mathf.Abs(known[i] - at) <= tolerance) return;
+            known.Add(at);
+        }
+
+        private static int Nearest(List<float> known, float at)
+        {
+            int best = 0;
+            for (int i = 1; i < known.Count; i++)
+                if (Mathf.Abs(known[i] - at) < Mathf.Abs(known[best] - at)) best = i;
+            return best;
         }
 
         /// <summary>
@@ -273,7 +483,8 @@ namespace UnityA11y.Unity
                 var group = t.GetComponent<CanvasGroup>();
                 if (group != null)
                 {
-                    if (group.alpha <= 0.01f) return false;
+                    // A dropdown's list fades in, and focus is on one of its options from the start.
+                    if (group.alpha <= 0.01f && !DropLists.IsOption(s)) return false;
                     if (group.ignoreParentGroups) break;
                 }
                 t = t.parent;
@@ -346,10 +557,23 @@ namespace UnityA11y.Unity
             node.PositionInSet = index;
             node.SizeOfSet = total;
             node.AddAction(AccessAction.Focus);
+            KeyValuePair<int, int> cell;
+            if (_cells.TryGetValue(node.Id, out cell))
+            {
+                node.RowIndex = cell.Key;
+                node.ColumnIndex = cell.Value;
+            }
 
             ApplyBounds(sel, node);
 
             var toggle = Compat.As<Toggle>(sel);
+            if (toggle != null && node.Role == AccessRole.ListBoxOption)
+            {
+                // Only the current one says so. The rest would each read "not selected".
+                node.Selected = toggle.isOn;
+                node.AddAction(AccessAction.Click);
+                return;
+            }
             if (toggle != null)
             {
                 node.Toggled = toggle.isOn ? Core.Toggled.True : Core.Toggled.False;
@@ -400,22 +624,24 @@ namespace UnityA11y.Unity
                 node.Value = dropdown.value >= 0 && dropdown.value < dropdown.options.Count
                     ? dropdown.options[dropdown.value].text
                     : null;
-                node.Expanded = false;
-                node.SizeOfSet = total;
+                node.Expanded = DropLists.IsOpen(sel);
                 node.AddAction(AccessAction.Click)
                     .AddAction(AccessAction.Expand)
+                    .AddAction(AccessAction.Collapse)
                     .AddAction(AccessAction.Increment)
                     .AddAction(AccessAction.Decrement);
                 return;
             }
 
-            var input = Compat.As<InputField>(sel);
-            if (input != null)
+            TextBoxState box;
+            if (TextBoxes.TryRead(sel, out box))
             {
-                // Never publish the contents of a password field.
-                node.Value = input.contentType == InputField.ContentType.Password ? null : input.text;
-                node.Placeholder = ExtractText(input.placeholder);
-                node.AddAction(AccessAction.SetValue);
+                // No Value: the text is in the lines below, and with both the screen reader would
+                // read the whole text again after every letter.
+                _boxes[node.Id] = box;
+                PlaceCaret(node, box);
+                if (box.Text.Length == 0) node.Placeholder = PlaceholderOf(sel);
+                if (!box.Password && !box.ReadOnly) node.AddAction(AccessAction.SetValue);
                 return;
             }
 
@@ -456,10 +682,23 @@ namespace UnityA11y.Unity
 
         public virtual bool TryRefreshNode(ulong id, AccessNode into)
         {
-            if (!RefreshAllowedThisFrame()) return false;
-
             Selectable sel;
             if (!_selectableById.TryGetValue(id, out sel) || sel == null) return false;
+
+            int line = (int)(id >> LineShift) - 1;
+            if (line < 0) _typing = _boxes.ContainsKey(id) ? id : 0;
+            if (!RefreshAllowedThisFrame()) return false;
+
+            if (line >= 0)
+            {
+                // The box itself came first, so its text is fresh.
+                TextBoxState box;
+                if (!_boxes.TryGetValue(id - ((ulong)(line + 1) << LineShift), out box)) return false;
+                AccessText.Lines(box.Text, _lines);
+                if (line >= _lines.Count) return false;
+                AccessText.FillRun(into, id, _lines[line]);
+                return true;
+            }
 
             int index, size;
             _setIndexById.TryGetValue(id, out index);
@@ -472,7 +711,8 @@ namespace UnityA11y.Unity
 
         /// <summary>
         /// One decision per frame, so the focused control and its children are refreshed
-        /// together or not at all.
+        /// together or not at all. A caret that moved does not wait: the screen reader reads the
+        /// letter it lands on right after the key.
         /// </summary>
         private bool RefreshAllowedThisFrame()
         {
@@ -484,6 +724,14 @@ namespace UnityA11y.Unity
                 float now = Time.unscaledTime;
                 _refreshAllowed = now >= _nextRefreshAt;
                 if (_refreshAllowed) _nextRefreshAt = now + RefreshInterval;
+            }
+            if (!_refreshAllowed && _typing != 0)
+            {
+                Selectable sel;
+                TextBoxState was, now;
+                _refreshAllowed = _boxes.TryGetValue(_typing, out was) &&
+                                  _selectableById.TryGetValue(_typing, out sel) && sel != null &&
+                                  TextBoxes.TryRead(sel, out now) && !now.Same(was);
             }
             return _refreshAllowed;
         }
@@ -507,15 +755,16 @@ namespace UnityA11y.Unity
 
             var toggle = Compat.As<Toggle>(sel);
             if (toggle != null)
-                return toggle.group != null ? AccessRole.RadioButton : AccessRole.CheckBox;
-
-            var input = Compat.As<InputField>(sel);
-            if (input != null)
             {
-                if (input.contentType == InputField.ContentType.Password) return AccessRole.PasswordInput;
-                return input.lineType == InputField.LineType.SingleLine
-                    ? AccessRole.TextInput
-                    : AccessRole.MultilineTextInput;
+                if (DropLists.IsOption(sel)) return AccessRole.ListBoxOption;
+                return toggle.group != null ? AccessRole.RadioButton : AccessRole.CheckBox;
+            }
+
+            TextBoxState box;
+            if (TextBoxes.TryRead(sel, out box))
+            {
+                if (box.Password) return AccessRole.PasswordInput;
+                return box.ManyLines ? AccessRole.MultilineTextInput : AccessRole.TextInput;
             }
 
             return TmpSupport.RoleFor(sel);
@@ -569,6 +818,12 @@ namespace UnityA11y.Unity
                 if (!string.IsNullOrEmpty(t)) return t;
             }
             return TmpSupport.FindText(root);
+        }
+
+        private static string PlaceholderOf(Selectable sel)
+        {
+            var input = Compat.As<InputField>(sel);
+            return ExtractText(input != null ? input.placeholder : TmpSupport.PlaceholderOf(sel));
         }
 
         protected static string ExtractText(Graphic g)
@@ -719,8 +974,7 @@ namespace UnityA11y.Unity
 
         /// <summary>
         /// Instance ids are stable for a GameObject's lifetime, which is what the
-        /// tree diff needs. Ids 0 and 1 are reserved for "none" and the root, and
-        /// low ids are reserved for group nodes.
+        /// tree diff needs. Low ids are reserved for "none", the root and the announcer.
         /// </summary>
         public static ulong StableId(GameObject go)
         {
@@ -754,8 +1008,13 @@ namespace UnityA11y.Unity
                     return true;
 
                 case AccessAction.Click:
-                case AccessAction.Expand:
                     return Activate(sel);
+
+                case AccessAction.Expand:
+                    return DropLists.Show(sel, true) || Activate(sel);
+
+                case AccessAction.Collapse:
+                    return DropLists.Show(sel, false);
 
                 case AccessAction.Increment:
                     return Nudge(sel, +1);
@@ -787,16 +1046,8 @@ namespace UnityA11y.Unity
                 }
             }
 
-            if (action.StringValue != null)
-            {
-                var input = Compat.As<InputField>(sel);
-                if (input != null && input.contentType != InputField.ContentType.Password)
-                {
-                    input.text = action.StringValue;
-                    return true;
-                }
-            }
-            return false;
+            return action.StringValue != null && IsEffectivelyInteractable(sel) &&
+                   TextBoxes.TryWrite(sel, action.StringValue);
         }
 
         public virtual bool Activate(Selectable sel)
@@ -806,8 +1057,7 @@ namespace UnityA11y.Unity
             var toggle = Compat.As<Toggle>(sel);
             if (toggle != null) { toggle.isOn = !toggle.isOn; return true; }
 
-            var dropdown = Compat.As<Dropdown>(sel);
-            if (dropdown != null) { dropdown.Show(); return true; }
+            if (DropLists.Show(sel, !DropLists.IsOpen(sel))) return true;
 
             // Route through the EventSystem rather than calling onClick directly:
             // games commonly attach their own ISubmitHandler for sounds and state.
@@ -897,7 +1147,6 @@ namespace UnityA11y.Unity
 
         internal static AccessRole RoleFor(Selectable sel)
         {
-            if (Compat.Is<TMPro.TMP_InputField>(sel)) return AccessRole.TextInput;
             if (Compat.Is<TMPro.TMP_Dropdown>(sel)) return AccessRole.ComboBox;
             return AccessRole.Button;
         }
@@ -909,25 +1158,68 @@ namespace UnityA11y.Unity
             {
                 var caption = dropdown.captionText;
                 node.Value = caption != null ? UGuiSource.Clean(caption.text) : null;
-                node.Expanded = false;
+                node.Expanded = DropLists.IsOpen(sel);
                 node.AddAction(AccessAction.Click)
                     .AddAction(AccessAction.Expand)
+                    .AddAction(AccessAction.Collapse)
                     .AddAction(AccessAction.Increment)
                     .AddAction(AccessAction.Decrement);
                 return true;
             }
 
-            var input = Compat.As<TMPro.TMP_InputField>(sel);
-            if (input != null)
-            {
-                bool isPassword = input.contentType == TMPro.TMP_InputField.ContentType.Password;
-                node.Value = isPassword ? null : input.text;
-                if (isPassword) node.Role = AccessRole.PasswordInput;
-                node.AddAction(AccessAction.SetValue);
-                return true;
-            }
-
             return false;
+        }
+
+        internal static Graphic PlaceholderOf(Selectable sel)
+        {
+            var input = Compat.As<TMPro.TMP_InputField>(sel);
+            return input != null ? input.placeholder : null;
+        }
+
+        internal static bool TryReadBox(Selectable sel, out TextBoxState box)
+        {
+            box = default(TextBoxState);
+            var input = Compat.As<TMPro.TMP_InputField>(sel);
+            if (input == null) return false;
+            box.Text = input.text;
+            box.Anchor = input.selectionStringAnchorPosition;
+            box.Caret = input.selectionStringFocusPosition;
+            box.Password = input.contentType == TMPro.TMP_InputField.ContentType.Password ||
+                           input.inputType == TMPro.TMP_InputField.InputType.Password;
+            box.ManyLines = input.multiLine;
+            box.ReadOnly = input.readOnly;
+            box.Finish(input.asteriskChar);
+            return true;
+        }
+
+        internal static bool TryWriteBox(Selectable sel, string text)
+        {
+            var input = Compat.As<TMPro.TMP_InputField>(sel);
+            if (input == null) return false;
+            input.text = text;
+            return true;
+        }
+
+        internal static bool TryGetList(Selectable sel, out DropListState state)
+        {
+            state = default(DropListState);
+            var dropdown = Compat.As<TMPro.TMP_Dropdown>(sel);
+            if (dropdown == null) return false;
+            state.List = dropdown.m_Dropdown;
+            state.Blocker = dropdown.m_Blocker;
+            state.Finish(sel);
+            return true;
+        }
+
+        internal static bool IsOption(Selectable sel) =>
+            sel.GetComponent<TMPro.TMP_Dropdown.DropdownItem>() != null;
+
+        internal static bool ShowList(Selectable sel, bool show)
+        {
+            var dropdown = Compat.As<TMPro.TMP_Dropdown>(sel);
+            if (dropdown == null) return false;
+            if (show) dropdown.Show(); else dropdown.Hide();
+            return true;
         }
 
         internal static bool TryNudge(Selectable sel, int direction)
@@ -951,8 +1243,12 @@ namespace UnityA11y.Unity
     internal static class TmpSupport
     {
         private static bool _probed;
-        private static Type _tmpText, _tmpInputField, _tmpDropdown;
+        private static Type _tmpText, _tmpInputField, _tmpDropdown, _optionType;
         private static System.Reflection.PropertyInfo _textProp;
+        private static System.Reflection.PropertyInfo _boxText, _boxAnchor, _boxCaret, _boxContent, _boxInput,
+            _boxManyLines, _boxReadOnly, _boxMask, _boxPlaceholder;
+        private static System.Reflection.FieldInfo _listField, _blockerField;
+        private static System.Reflection.MethodInfo _showList, _hideList;
 
         private static void Probe()
         {
@@ -969,6 +1265,31 @@ namespace UnityA11y.Unity
                 catch (System.Reflection.ReflectionTypeLoadException) { }
             }
             if (_tmpText != null) _textProp = _tmpText.GetProperty("text");
+            // Looked up once: an edit box is read every frame while the player types in it.
+            if (_tmpInputField != null)
+            {
+                _boxText = _tmpInputField.GetProperty("text");
+                _boxAnchor = _tmpInputField.GetProperty("selectionStringAnchorPosition") ??
+                             _tmpInputField.GetProperty("selectionAnchorPosition");
+                _boxCaret = _tmpInputField.GetProperty("selectionStringFocusPosition") ??
+                            _tmpInputField.GetProperty("selectionFocusPosition");
+                _boxContent = _tmpInputField.GetProperty("contentType");
+                _boxInput = _tmpInputField.GetProperty("inputType");
+                _boxManyLines = _tmpInputField.GetProperty("multiLine");
+                _boxReadOnly = _tmpInputField.GetProperty("readOnly");
+                _boxMask = _tmpInputField.GetProperty("asteriskChar");
+                _boxPlaceholder = _tmpInputField.GetProperty("placeholder");
+            }
+            if (_tmpDropdown != null)
+            {
+                var hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+                             System.Reflection.BindingFlags.NonPublic;
+                _optionType = _tmpDropdown.GetNestedType("DropdownItem", hidden);
+                _listField = _tmpDropdown.GetField("m_Dropdown", hidden);
+                _blockerField = _tmpDropdown.GetField("m_Blocker", hidden);
+                _showList = _tmpDropdown.GetMethod("Show", Type.EmptyTypes);
+                _hideList = _tmpDropdown.GetMethod("Hide", Type.EmptyTypes);
+            }
         }
 
         internal static string FindText(Transform root)
@@ -994,7 +1315,6 @@ namespace UnityA11y.Unity
         internal static AccessRole RoleFor(Selectable sel)
         {
             Probe();
-            if (_tmpInputField != null && _tmpInputField.IsInstanceOfType(sel)) return AccessRole.TextInput;
             if (_tmpDropdown != null && _tmpDropdown.IsInstanceOfType(sel)) return AccessRole.ComboBox;
             return AccessRole.Button;
         }
@@ -1006,25 +1326,81 @@ namespace UnityA11y.Unity
             {
                 var caption = _tmpDropdown.GetProperty("captionText")?.GetValue(sel, null) as Component;
                 node.Value = caption != null ? GetText(caption) : null;
-                node.Expanded = false;
+                node.Expanded = DropLists.IsOpen(sel);
                 node.AddAction(AccessAction.Click)
                     .AddAction(AccessAction.Expand)
+                    .AddAction(AccessAction.Collapse)
                     .AddAction(AccessAction.Increment)
                     .AddAction(AccessAction.Decrement);
                 return true;
             }
 
-            if (_tmpInputField != null && _tmpInputField.IsInstanceOfType(sel))
-            {
-                var contentType = _tmpInputField.GetProperty("contentType")?.GetValue(sel, null);
-                bool isPassword = contentType != null && contentType.ToString() == "Password";
-                node.Value = isPassword ? null : _tmpInputField.GetProperty("text")?.GetValue(sel, null) as string;
-                if (isPassword) node.Role = AccessRole.PasswordInput;
-                node.AddAction(AccessAction.SetValue);
-                return true;
-            }
-
             return false;
+        }
+
+        private static bool IsBox(Selectable sel)
+        {
+            Probe();
+            return _tmpInputField != null && _tmpInputField.IsInstanceOfType(sel);
+        }
+
+        private static object Read(System.Reflection.PropertyInfo property, Selectable sel) =>
+            property != null ? property.GetValue(sel, null) : null;
+
+        internal static Graphic PlaceholderOf(Selectable sel) =>
+            IsBox(sel) ? Read(_boxPlaceholder, sel) as Graphic : null;
+
+        internal static bool TryReadBox(Selectable sel, out TextBoxState box)
+        {
+            box = default(TextBoxState);
+            if (!IsBox(sel)) return false;
+            box.Text = Read(_boxText, sel) as string;
+            box.Anchor = (Read(_boxAnchor, sel) as int?) ?? 0;
+            box.Caret = (Read(_boxCaret, sel) as int?) ?? 0;
+            box.Password = IsPassword(_boxContent, sel) || IsPassword(_boxInput, sel);
+            box.ManyLines = (Read(_boxManyLines, sel) as bool?) ?? false;
+            box.ReadOnly = (Read(_boxReadOnly, sel) as bool?) ?? false;
+            box.Finish((Read(_boxMask, sel) as char?) ?? '*');
+            return true;
+        }
+
+        private static bool IsPassword(System.Reflection.PropertyInfo kind, Selectable sel)
+        {
+            var value = Read(kind, sel);
+            return value != null && value.ToString() == "Password";
+        }
+
+        internal static bool TryWriteBox(Selectable sel, string text)
+        {
+            if (!IsBox(sel) || _boxText == null) return false;
+            _boxText.SetValue(sel, text, null);
+            return true;
+        }
+
+        internal static bool TryGetList(Selectable sel, out DropListState state)
+        {
+            Probe();
+            state = default(DropListState);
+            if (_tmpDropdown == null || !_tmpDropdown.IsInstanceOfType(sel)) return false;
+            state.List = _listField != null ? _listField.GetValue(sel) as GameObject : null;
+            state.Blocker = _blockerField != null ? _blockerField.GetValue(sel) as GameObject : null;
+            state.Finish(sel);
+            return true;
+        }
+
+        internal static bool IsOption(Selectable sel)
+        {
+            Probe();
+            return _optionType != null && sel.GetComponent(_optionType) != null;
+        }
+
+        internal static bool ShowList(Selectable sel, bool show)
+        {
+            Probe();
+            var method = show ? _showList : _hideList;
+            if (_tmpDropdown == null || !_tmpDropdown.IsInstanceOfType(sel) || method == null) return false;
+            method.Invoke(sel, null);
+            return true;
         }
 
         internal static bool TryNudge(Selectable sel, int direction)

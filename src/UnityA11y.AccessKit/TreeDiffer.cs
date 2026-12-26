@@ -332,8 +332,13 @@ namespace UnityA11y.AccessKitInterop
 
             // NVDA drops a description identical to the name anyway; filtering
             // here keeps other assistive technologies consistent with it.
-            if (!string.IsNullOrEmpty(n.Description) && n.Description != n.Label)
-                AK.SetDescription(node, n.Description);
+            string description = n.Description != n.Label ? n.Description : null;
+            if (n.RowIndex.HasValue && n.ColumnIndex.HasValue && !string.IsNullOrEmpty(AccessNode.CellFormat))
+            {
+                string cell = string.Format(AccessNode.CellFormat, n.RowIndex.Value, n.ColumnIndex.Value);
+                description = string.IsNullOrEmpty(description) ? cell : description + ", " + cell;
+            }
+            AK.SetDescription(node, description);
 
             if (n.Role == AccessRole.TextRun) AK.SetRunText(node, n.Value);
             else AK.SetValue(node, n.Value);

@@ -9,7 +9,7 @@ namespace UnityA11y.Plugin
     /// BepInEx 5 entry point. Deliberately thin: everything real lives in
     /// UnityA11y.Unity, so a MelonLoader or Doorstop front end is a ten-line file.
     /// </summary>
-    [BepInPlugin(Guid, "Unity Accessibility Base", "0.2.0")]
+    [BepInPlugin(Guid, "Unity Accessibility Base", "0.4.0")]
     public class A11yPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.unitya11y.base";

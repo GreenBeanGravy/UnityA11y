@@ -143,6 +143,16 @@ namespace UnityA11y.Core
         /// <summary>1-based tree depth. Drives NVDA's "level n".</summary>
         public int? Level;
 
+        /// <summary>
+        /// 1-based place of a cell in a grid. The Windows adapter has no grid pattern to put it
+        /// in, so it is read at the end of the description, worded by <see cref="CellFormat"/>.
+        /// </summary>
+        public int? RowIndex;
+        public int? ColumnIndex;
+
+        /// <summary>How a cell's place reads. Translate it, or set it to null to leave it out.</summary>
+        public static string CellFormat = "row {0}, column {1}";
+
         // ---- Text ---------------------------------------------------------------
         // A text field is published as an input node with one TextRun child holding the
         // characters, and the caret/selection on the input node pointing into that run.
@@ -216,6 +226,7 @@ namespace UnityA11y.Core
             Orientation = null;
             NumericValue = MinNumericValue = MaxNumericValue = NumericValueStep = null;
             PositionInSet = SizeOfSet = Level = null;
+            RowIndex = ColumnIndex = null;
             CharacterLengths = WordStarts = null;
             Direction = null;
             HasTextSelection = false;
@@ -255,6 +266,8 @@ namespace UnityA11y.Core
                 h = h * 31 + (PositionInSet ?? 0);
                 h = h * 31 + (SizeOfSet ?? 0);
                 h = h * 31 + (Level ?? 0);
+                h = h * 31 + (RowIndex ?? 0);
+                h = h * 31 + (ColumnIndex ?? 0);
                 // Hashed by length only. The characters themselves are in Value, already
                 // hashed above, and these arrays are rebuilt from it, so a change in one is
                 // a change in the other, and hashing every byte would cost a walk of the
