@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.4.0
+
+### New
+
+- `UGuiSource` puts the text and caret of `InputField` and `TMP_InputField` in the
+  tree, one run per line, so the screen reader reads letters, words, lines,
+  selections and deletions by itself. A password is published as its mask
+  characters.
+- `AccessText` does the same work for your own sources. It splits a text into lines,
+  fills a `TextRun` and finds the line the caret is on.
+- An open dropdown in `UGuiSource` is a list box after its dropdown, with an item per
+  option. The options used to read as check boxes, along with the list's scroll bar
+  and the invisible button Unity puts behind it. A screen reader can also close
+  the list.
+- `AccessNode.RowIndex` and `ColumnIndex` read as "row 2, column 3". `UGuiSource`
+  fills them in for a `GridLayoutGroup`, and `AccessNode.CellFormat` has the wording.
+
+### Changed
+
+- The input node of a text box has no `Value` any more. The text is in its runs.
+- `UGuiSource.FirstGroupId` is a different number, and the last few ids before
+  `ulong.MaxValue` are reserved for announcements.
+
+### Fixed
+
+| Bug | Fix |
+|---|---|
+| The game crashed when a screen reader looked at a `TextRun` with no text. The empty value was left out, and AccessKit unwraps it. | A `TextRun` always gets a value. |
+| The game crashed when the caret was in a `TextRun` that is not in the tree or belongs to another control. | The caret is left out, and the log says which node it was. |
+| Mono games crashed when closed with Alt+F4 or the close button. Unity shuts down inside `WM_CLOSE`, with the bridge's window procedure still on the stack. | The bridge gives the window back and posts the message again. If the game refuses to close, it takes the window back. With another hook on top, such as an overlay, the runtime quits the game from its next `Tick`. |
+| Up and Down could be silent in a text box with several lines. The change check looked at half of the caret's node id. | It looks at all of it. |
+| The caret was sent a frame late when the game's input ran after the runtime. In a slow game NVDA then read the wrong letter. | `FlushFocus` sends the caret too. At about 8 frames a second NVDA can still read the wrong letter, because it waits only about 100 ms. |
+| The name of a group was skipped when one menu replaced another with as many groups, because they shared ids. | A group keeps its id while it is on screen, and a new one gets a new id. |
+| Dropdowns always read as collapsed. | They say whether the list is open. |
+| A screen reader could not put text into a `TMP_InputField`, but could into a read-only or disabled `InputField`. | Both kinds take text, unless they are read-only, disabled or for a password. |
+| Of two announcements in the same moment, only the second was read. | The last four each have a node of their own. |
+| A placeholder was read after the text of a box that had some. | Only an empty box reads its placeholder. |
+| `NavigationController` moved to another control on Left, Right, Home and End in a text box. | They move the caret. In a box with many lines Up, Down and Enter belong to the box too, except Up on the first line and Down on the last. |
+
+Tested on Mono with NVDA. For IL2CPP these changes have only been compiled, against
+stand-ins for the assemblies a mod loader generates.
+
 ## 0.3.0
 
 UnityA11y now lives in its own repository. LethalAccess and Super Auto Pets
@@ -80,7 +122,7 @@ Accessibility take it as a git submodule.
 | A `<br>` tag joined the words around it ("perk.<br>Before" read "perk.Before"). | Read as a space. |
 | A scroll bar with no text took its label from its sibling, the viewport it scrolls, so it was named after the list's first row; with nothing there, after its object name ("Scrollbar Vertical"), repeating the role. | Scroll bars use their object name without the role words, or their orientation ("Vertical"). |
 
-## 0.2.0 — bug-fix and correctness pass
+## 0.2.0: bug fixes and correctness
 
 ### Behaviour changes
 

@@ -95,6 +95,32 @@ A11yRuntime.Instance.Register(new MyGameSource());
 
 For menus that aren't uGUI, implement `IUiSource`.
 
+### Text boxes
+
+`UGuiSource` handles `InputField` and `TMP_InputField`. In your own `IUiSource`, add one `TextRun` child per line to the input node and set the caret on the input node:
+
+```csharp
+AccessText.Lines(text, lines);
+for (int i = 0; i < lines.Count; i++)
+{
+    var run = new AccessNode();
+    AccessText.FillRun(run, LineId(box, i), lines[i]);
+    snapshot.Add(run);
+    input.Children.Add(run.Id);
+}
+
+AccessText.Locate(lines, caret, out int line, out int character);
+input.HasTextSelection = true;
+input.SelectionAnchorNode = input.SelectionFocusNode = LineId(box, line);
+input.SelectionAnchorIndex = input.SelectionFocusIndex = character;
+```
+
+Leave `Value` empty on the input node. `TryRefreshNode` has to handle the runs too, and `IsDirty` has to be true when the number of lines changes.
+
+### Grids
+
+Set `RowIndex` and `ColumnIndex` on a cell to have "row 2, column 3" read with it. `UGuiSource` sets them for every `GridLayoutGroup` with more than one row and column. To translate the wording, change `AccessNode.CellFormat`.
+
 ### Announcements
 
 ```csharp
@@ -104,6 +130,6 @@ A11yRuntime.Instance.Announce("Health critical", assertive: true);
 
 ## Known gaps
 
-- Grid cells have no row or column info.
-- `Announce` (a UIA live region) is unverified.
+- Table commands don't work in grids, because AccessKit's Windows adapter has no grid pattern. Row and column are read as text.
+- `Announce` is tested only with NVDA.
 - IL2CPP is tested only on Super Auto Pets.
